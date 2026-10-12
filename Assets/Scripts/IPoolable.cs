@@ -3,8 +3,8 @@ using UnityEngine;
 namespace ResourceSystem.Core
 {
     /// <summary>
-    /// Pool yönetimi altındaki her objenin implemente etmesi gereken temel arayüz.
-    /// MonoBehaviour zorunluluğu yoktur; POCO sınıflar da kullanabilir.
+    /// Pool yönetimi altındaki her objenin yaşam döngüsünü (OnSpawn / OnDespawn / IsValid) yöneten temel sözleşme.
+    /// GenericObjectPool{T} Unity Component (GameObject) türleri ile çalışır.
     /// </summary>
     public interface IPoolable
     {

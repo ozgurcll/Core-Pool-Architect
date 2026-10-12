@@ -7,6 +7,7 @@ using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using ResourceSystem.Core;
+using ResourceSystem.Diagnostics;
 
 namespace ResourceSystem.Tests
 {
@@ -178,6 +179,39 @@ namespace ResourceSystem.Tests
             Assert.IsNull(overflow, "maxSize=10'u aşınca null dönmeli.");
         }
 
+        [Test]
+        public void Get_AutoExpand_NeverExceedsMaxSize()
+        {
+            var pool = new GenericObjectPool<FakePoolable>(
+                _prefab, _parent,
+                new PoolConfig
+                {
+                    initialSize = 0,
+                    maxSize = 6,
+                    autoExpand = true,
+                    expandStep = 4,
+                    createIfEmpty = true,
+                    syncFallbackOnGet = false
+                },
+                "AutoExpandTestPool");
+
+            var items = new List<FakePoolable>();
+            for (int i = 0; i < 6; i++)
+            {
+                var item = pool.Get();
+                Assert.IsNotNull(item);
+                items.Add(item);
+                Assert.LessOrEqual(pool.TotalCount, 6, $"TotalCount {pool.TotalCount} maxSize 6'yı aşmamalı.");
+            }
+
+            Assert.AreEqual(6, pool.TotalCount);
+            var overflow = pool.Get();
+            Assert.IsNull(overflow);
+            Assert.AreEqual(6, pool.TotalCount);
+
+            pool.Dispose();
+        }
+
         // ─────────────────────────────────────────────────────────────
         //  RELEASE
         // ─────────────────────────────────────────────────────────────
@@ -204,12 +238,13 @@ namespace ResourceSystem.Tests
         public void Release_MovesObjectToAvailable()
         {
             var obj = _pool.Get();
+            int availableBeforeRelease = _pool.AvailableCount;
             Assert.AreEqual(1, _pool.InUseCount);
 
             _pool.Release(obj);
 
             Assert.AreEqual(0, _pool.InUseCount);
-            Assert.AreEqual(1, _pool.AvailableCount);
+            Assert.AreEqual(availableBeforeRelease + 1, _pool.AvailableCount);
         }
 
         [Test]
@@ -258,6 +293,51 @@ namespace ResourceSystem.Tests
         {
             var handle = new PoolHandle<FakePoolable>(); // default struct
             Assert.IsFalse((bool)handle);
+        }
+
+        [Test]
+        public void GetBatchHandle_DisposeReleasesAllItems()
+        {
+            using (var batch = _pool.GetBatchHandle(3))
+            {
+                Assert.AreEqual(3, batch.Count);
+                Assert.AreEqual(3, _pool.InUseCount);
+            }
+
+            Assert.AreEqual(0, _pool.InUseCount, "Batch dispose sonrası tüm objeler iade edilmeli.");
+        }
+
+        [Test]
+        public void GetBatchHandle_WithSparseNulls_DisposesRemainingItems()
+        {
+            var item1 = _pool.Get();
+            var item2 = _pool.Get();
+
+            var arr = new FakePoolable[] { null, item1, null, item2 };
+            var batch = new PoolBatchHandle<FakePoolable>(arr, 2, _pool);
+
+            Assert.AreEqual(2, _pool.InUseCount);
+            batch.Dispose();
+            Assert.AreEqual(0, _pool.InUseCount, "Sparse null dizideki tüm geçerli objeler iade edilmeli.");
+
+            // Idempotent dispose check
+            batch.Dispose();
+            Assert.AreEqual(0, _pool.InUseCount);
+        }
+
+        [Test]
+        public void ResourceProfiler_AutoHooksPoolDiagnostics_RecordsSpawnsAndReleases()
+        {
+            using var profiler = new ResourceProfiler(autoHookPoolDiagnostics: true);
+
+            var item = _pool.Get();
+            _pool.Release(item);
+
+            profiler.Tick();
+            var record = profiler.LastFrame;
+
+            Assert.AreEqual(1, record.SpawnsThisFrame);
+            Assert.AreEqual(1, record.ReleasesThisFrame);
         }
 
         // ─────────────────────────────────────────────────────────────
@@ -433,6 +513,75 @@ namespace ResourceSystem.Tests
             _registry.Register(_prefab);
             Assert.IsTrue(_registry.IsRegistered<FakePoolable>());
         }
+
+        [UnityTest]
+        public IEnumerator PreloadAllAsync_ViaIPool_PreloadsAllRegisteredPools()
+        {
+            _registry.Register(_prefab, new PoolConfig
+            {
+                initialSize = 3,
+                maxSize = 10,
+                createIfEmpty = true,
+                syncFallbackOnGet = true
+            }, poolId: "TestPreloadPool");
+
+            bool completed = false;
+            _ = RunPreload();
+            async Task RunPreload()
+            {
+                await _registry.PreloadAllAsync();
+                completed = true;
+            }
+
+            yield return new WaitUntil(() => completed);
+
+            var pool = _registry.GetPool<FakePoolable>();
+            Assert.AreEqual(3, pool.AvailableCount);
+            Assert.IsTrue(pool.PreloadComplete);
+        }
+
+        [Test]
+        public void TryGetPoolById_ReturnsIPool_AllowsTrimAndReleaseAll()
+        {
+            var pool = _registry.Register(_prefab, new PoolConfig
+            {
+                initialSize = 2,
+                maxSize = 5,
+                createIfEmpty = true,
+                syncFallbackOnGet = true,
+                minRetainSize = 0
+            }, poolId: "Pool_DirectAction");
+
+            var obj = pool.Get();
+            Assert.AreEqual(1, pool.InUseCount);
+
+            bool found = _registry.TryGetPoolById("Pool_DirectAction", out IPool ipool);
+            Assert.IsTrue(found);
+            Assert.AreEqual(typeof(FakePoolable), ipool.ElementType);
+
+            ipool.ReleaseAll();
+            Assert.AreEqual(0, pool.InUseCount);
+            Assert.GreaterOrEqual(pool.AvailableCount, 1);
+
+            ipool.TrimTo(0);
+            Assert.AreEqual(0, pool.AvailableCount);
+        }
+
+        [Test]
+        public void PoolDiagnostics_GetAllStats_ReadsPoolStatsSafely()
+        {
+            _registry.Register(_prefab, new PoolConfig
+            {
+                initialSize = 2,
+                maxSize = 5,
+                createIfEmpty = true,
+                syncFallbackOnGet = true
+            }, poolId: "DiagPool_Test");
+
+            var stats = PoolDiagnostics.GetAllStats();
+            Assert.IsNotNull(stats);
+            Assert.IsTrue(stats.Exists(s => s.PoolId == "DiagPool_Test"));
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -487,6 +636,8 @@ namespace ResourceSystem.Tests
         [UnityTest]
         public IEnumerator Execute_WithFailingEntry_NotifiesOnPoolFailed()
         {
+            LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex(".*Intentional test failure.*"));
+
             var strategy = new PoolWarmupStrategy(WarmupMode.Sequential);
             strategy.Add(new WarmupEntry
             {
@@ -507,6 +658,114 @@ namespace ResourceSystem.Tests
 
             yield return new WaitUntil(() => done);
             Assert.AreEqual(1, _failedCount);
+        }
+
+        [UnityTest]
+        public IEnumerator Execute_Parallel_RunsOnMainThreadWithoutExceptions()
+        {
+            var strategy = new PoolWarmupStrategy(WarmupMode.Parallel);
+            int mainThreadAccessCount = 0;
+
+            for (int i = 0; i < 4; i++)
+            {
+                int id = i;
+                strategy.Add(new WarmupEntry
+                {
+                    PoolId = $"ParallelPool_{id}",
+                    Priority = 10,
+                    WarmupTask = () =>
+                    {
+                        // Unity main thread API call
+                        var go = new GameObject($"TempTestGO_{id}");
+                        mainThreadAccessCount++;
+                        UnityEngine.Object.DestroyImmediate(go);
+                        return Task.CompletedTask;
+                    }
+                });
+            }
+
+            strategy.OnPoolWarmedUp += _ => _warmedCount++;
+
+            bool done = false;
+            _ = RunAsync();
+            async Task RunAsync() { await strategy.ExecuteAsync(); done = true; }
+
+            yield return new WaitUntil(() => done);
+
+            Assert.AreEqual(4, mainThreadAccessCount);
+            Assert.AreEqual(4, _warmedCount);
+            Assert.AreEqual(0, _failedCount);
+        }
+
+        [UnityTest]
+        public IEnumerator Execute_Batched_RunsOnMainThreadWithoutExceptions()
+        {
+            var strategy = new PoolWarmupStrategy(WarmupMode.Batched, batchSize: 2);
+            int callCount = 0;
+
+            for (int i = 0; i < 4; i++)
+            {
+                int id = i;
+                strategy.Add(new WarmupEntry
+                {
+                    PoolId = $"BatchedPool_{id}",
+                    Priority = 10,
+                    WarmupTask = () =>
+                    {
+                        var go = new GameObject($"TempBatchedGO_{id}");
+                        callCount++;
+                        UnityEngine.Object.DestroyImmediate(go);
+                        return Task.CompletedTask;
+                    }
+                });
+            }
+
+            strategy.OnPoolWarmedUp += _ => _warmedCount++;
+
+            bool done = false;
+            _ = RunAsync();
+            async Task RunAsync() { await strategy.ExecuteAsync(); done = true; }
+
+            yield return new WaitUntil(() => done);
+
+            Assert.AreEqual(4, callCount);
+            Assert.AreEqual(4, _warmedCount);
+        }
+
+        [UnityTest]
+        public IEnumerator Execute_PriorityOrdered_RunsOnMainThreadWithoutExceptions()
+        {
+            var strategy = new PoolWarmupStrategy(WarmupMode.PriorityOrdered);
+            int callCount = 0;
+
+            for (int i = 0; i < 4; i++)
+            {
+                int id = i;
+                strategy.Add(new WarmupEntry
+                {
+                    PoolId = $"PriorityPool_{id}",
+                    Priority = id * 10,
+                    Critical = id == 0,
+                    WarmupTask = () =>
+                    {
+                        var go = new GameObject($"TempPriorityGO_{id}");
+                        callCount++;
+                        UnityEngine.Object.DestroyImmediate(go);
+                        return Task.CompletedTask;
+                    }
+                });
+            }
+
+            strategy.OnPoolWarmedUp += _ => _warmedCount++;
+
+            bool done = false;
+            _ = RunAsync();
+            async Task RunAsync() { await strategy.ExecuteAsync(); done = true; }
+
+            yield return new WaitUntil(() => done);
+
+            Assert.AreEqual(4, callCount);
+            Assert.AreEqual(4, _warmedCount);
         }
     }
 }

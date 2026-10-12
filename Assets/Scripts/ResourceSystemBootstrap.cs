@@ -28,7 +28,7 @@ namespace ResourceSystem.Bootstrap
     {
         // ── Inspector ────────────────────────────────────────────────
         [Header("Configuration")]
-        [SerializeField] private MemoryBudgetSO      memoryBudget;
+        [SerializeField] private MemoryBudget      memoryBudget;
         [SerializeField] private AssetManifestSO      initialManifest;
 
         [Header("Loader Settings")]
@@ -62,6 +62,8 @@ namespace ResourceSystem.Bootstrap
         public static event Action              OnSystemReady;
         public static event Action<string>      OnInitError;
 
+        private static TaskCompletionSource<bool> _readyTcs = new();
+
         // ─────────────────────────────────────────────────────────────
         //  UNITY LIFECYCLE
         // ─────────────────────────────────────────────────────────────
@@ -78,6 +80,8 @@ namespace ResourceSystem.Bootstrap
 
             if (dontDestroyOnLoad)
                 DontDestroyOnLoad(gameObject);
+
+            InitializeCore();
         }
 
         private async void Start()
@@ -113,13 +117,15 @@ namespace ResourceSystem.Bootstrap
         //  INIT
         // ─────────────────────────────────────────────────────────────
 
-        public async Task InitializeAsync(CancellationToken ct = default)
+        /// <summary>
+        /// Senkron çekirdek sistemleri ilklendirir (Awake aşamasında otomatik çağrılır).
+        /// </summary>
+        public void InitializeCore()
         {
-            float startTime = Time.realtimeSinceStartup;
-            Log("Başlatılıyor...");
+            if (Loader != null) return;
 
             // 1. Memory budget
-            var budget = memoryBudget ?? ScriptableObject.CreateInstance<MemoryBudgetSO>();
+            var budget = memoryBudget ?? ScriptableObject.CreateInstance<MemoryBudget>();
             budget.DetectAndApplyTier();
             Log($"Memory tier belirlendi. Bütçe: {budget.GetBudgetBytes() / (1024 * 1024)}MB");
 
@@ -161,6 +167,14 @@ namespace ResourceSystem.Bootstrap
                 Monitor.Start();
                 Log("MemoryMonitor başlatıldı.");
             }
+        }
+
+        public async Task InitializeAsync(CancellationToken ct = default)
+        {
+            float startTime = Time.realtimeSinceStartup;
+            Log("Başlatılıyor...");
+
+            InitializeCore();
 
             // 10. İlk manifest preload
             if (initialManifest != null)
@@ -174,6 +188,7 @@ namespace ResourceSystem.Bootstrap
             IsReady           = true;
             InitializationMs  = (Time.realtimeSinceStartup - startTime) * 1000f;
 
+            _readyTcs.TrySetResult(true);
             Log($"Sistem hazır. Başlatma süresi: {InitializationMs:F0}ms");
             OnSystemReady?.Invoke();
         }
@@ -191,10 +206,11 @@ namespace ResourceSystem.Bootstrap
             Pools?.Dispose();
             Tracker?.UnloadAll();
             Loader?.Dispose();
-            Profiler?.Clear();
+            Profiler?.Dispose();
 
-            IsReady  = false;
-            Instance = null;
+            IsReady   = false;
+            Instance  = null;
+            _readyTcs = new TaskCompletionSource<bool>();
 
             Log("Sistem kapatıldı.");
         }
@@ -203,13 +219,23 @@ namespace ResourceSystem.Bootstrap
         //  CONVENIENCE API
         // ─────────────────────────────────────────────────────────────
 
+        /// <summary>Global olarak ResourceSystem hazır olana kadar bekler.</summary>
+        public static async Task WhenReadyAsync(CancellationToken ct = default)
+        {
+            if (Instance != null && Instance.IsReady) return;
+            using (ct.Register(() => _readyTcs.TrySetCanceled()))
+            {
+                await _readyTcs.Task;
+            }
+        }
+
         /// <summary>Sistem hazır değilse bekle.</summary>
         public async Task WaitUntilReadyAsync(CancellationToken ct = default)
         {
-            while (!IsReady)
+            if (IsReady) return;
+            using (ct.Register(() => _readyTcs.TrySetCanceled()))
             {
-                ct.ThrowIfCancellationRequested();
-                await Task.Yield();
+                await _readyTcs.Task;
             }
         }
 

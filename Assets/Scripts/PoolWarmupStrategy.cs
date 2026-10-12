@@ -174,25 +174,28 @@ namespace ResourceSystem.Core
             foreach (var e in entries)
             {
                 var entry = e;
-                tasks.Add(Task.Run(async () =>
-                {
-                    try
-                    {
-                        await entry.WarmupTask();
-                        OnPoolWarmedUp?.Invoke(entry.PoolId);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogError($"[WarmupStrategy] {entry.PoolId} başarısız: {ex.Message}");
-                        OnPoolFailed?.Invoke(entry.PoolId);
-                    }
-
-                    var d = System.Threading.Interlocked.Increment(ref done);
-                    progress?.Report((float)d / entries.Count);
-                }, ct));
+                tasks.Add(WarmupEntryAsync(entry));
             }
 
             await Task.WhenAll(tasks);
+
+            async Task WarmupEntryAsync(WarmupEntry entry)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    await entry.WarmupTask();
+                    OnPoolWarmedUp?.Invoke(entry.PoolId);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError($"[WarmupStrategy] {entry.PoolId} başarısız: {ex.Message}");
+                    OnPoolFailed?.Invoke(entry.PoolId);
+                }
+
+                done++;
+                progress?.Report((float)done / entries.Count);
+            }
         }
 
         private async Task ExecuteSequential(
@@ -241,20 +244,24 @@ namespace ResourceSystem.Core
                 progress?.Report((float)(++done) / total);
             }
 
-            // NonCritical'ları parallel yükle
+            // NonCritical'ları parallel (eşzamanlı coroutine-tarzı) yükle
             var tasks = new List<Task>();
             foreach (var e in nonCritical)
             {
                 var entry = e;
-                tasks.Add(Task.Run(async () =>
-                {
-                    try   { await entry.WarmupTask(); OnPoolWarmedUp?.Invoke(entry.PoolId); }
-                    catch { OnPoolFailed?.Invoke(entry.PoolId); }
-                    progress?.Report((float)System.Threading.Interlocked.Increment(ref done) / total);
-                }, ct));
+                tasks.Add(RunNonCriticalAsync(entry));
             }
 
             await Task.WhenAll(tasks);
+
+            async Task RunNonCriticalAsync(WarmupEntry entry)
+            {
+                ct.ThrowIfCancellationRequested();
+                try   { await entry.WarmupTask(); OnPoolWarmedUp?.Invoke(entry.PoolId); }
+                catch { OnPoolFailed?.Invoke(entry.PoolId); }
+                done++;
+                progress?.Report((float)done / total);
+            }
         }
 
         private async Task ExecuteBatched(
@@ -274,11 +281,7 @@ namespace ResourceSystem.Core
                 foreach (var e in batch)
                 {
                     var entry = e;
-                    tasks.Add(Task.Run(async () =>
-                    {
-                        try   { await entry.WarmupTask(); OnPoolWarmedUp?.Invoke(entry.PoolId); }
-                        catch { OnPoolFailed?.Invoke(entry.PoolId); }
-                    }, ct));
+                    tasks.Add(RunBatchEntryAsync(entry));
                 }
 
                 await Task.WhenAll(tasks);
@@ -286,6 +289,13 @@ namespace ResourceSystem.Core
                 progress?.Report((float)done / entries.Count);
 
                 await Task.Yield(); // Batch'ler arası frame
+
+                async Task RunBatchEntryAsync(WarmupEntry entry)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try   { await entry.WarmupTask(); OnPoolWarmedUp?.Invoke(entry.PoolId); }
+                    catch { OnPoolFailed?.Invoke(entry.PoolId); }
+                }
             }
         }
 

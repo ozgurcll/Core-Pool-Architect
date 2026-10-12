@@ -209,7 +209,12 @@ namespace ResourceSystem.Editor
             if (entry.IsLoaded && !entry.HasRefs && !entry.IsCritical)
             {
                 if (GUILayout.Button("Unload", EditorStyles.miniButton, GUILayout.Width(60)))
-                    AddLog($"Unload requested: {entry.Key}");
+                {
+                    bool unloaded = ResourceSystemBootstrap.Instance?.Scheduler?.UnloadKey(entry.Key)
+                                 ?? ResourceSystemBootstrap.Instance?.Tracker?.Unload(entry.Key)
+                                 ?? false;
+                    AddLog(unloaded ? $"Unloaded: {entry.Key}" : $"Unload failed: {entry.Key}");
+                }
             }
             else
             {

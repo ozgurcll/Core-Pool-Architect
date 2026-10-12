@@ -33,9 +33,10 @@ namespace ResourceSystem.Editor
         // ── Styles (lazy init) ───────────────────────────────────────
         private GUIStyle _headerStyle;
         private GUIStyle _rowStyle;
-        private GUIStyle _rowAltStyle;
-        private GUIStyle _barBgStyle;
-        private bool     _stylesInit;
+        private GUIStyle  _rowAltStyle;
+        private GUIStyle  _barBgStyle;
+        private Texture2D _rowAltTex;
+        private bool      _stylesInit;
 
         // ── Sort enum ────────────────────────────────────────────────
         private enum SortMode { Name, InUse, Available, Total, FillRatio, Spawned }
@@ -64,6 +65,22 @@ namespace ResourceSystem.Editor
         private void OnDisable()
         {
             EditorApplication.update -= OnEditorUpdate;
+            CleanupTextures();
+        }
+
+        private void OnDestroy()
+        {
+            CleanupTextures();
+        }
+
+        private void CleanupTextures()
+        {
+            if (_rowAltTex != null)
+            {
+                DestroyImmediate(_rowAltTex);
+                _rowAltTex = null;
+            }
+            _stylesInit = false;
         }
 
         private void OnEditorUpdate()
@@ -270,10 +287,10 @@ namespace ResourceSystem.Editor
             if (!Application.isPlaying) GUI.enabled = false;
 
             if (GUILayout.Button("Trim", EditorStyles.miniButton, GUILayout.Width(40)))
-                Debug.Log($"[PoolEditor] {stat.PoolId} trim tetiklendi.");
+                TrimPool(stat.PoolId);
 
             if (GUILayout.Button("Release All", EditorStyles.miniButton, GUILayout.Width(75)))
-                Debug.Log($"[PoolEditor] {stat.PoolId} releaseAll tetiklendi.");
+                ReleasePool(stat.PoolId);
 
             GUI.enabled = true;
             GUI.backgroundColor = Color.white;
@@ -379,10 +396,30 @@ namespace ResourceSystem.Editor
                 Bootstrap.ResourceSystemBootstrap.Instance.Pools.TrimAll(0);
         }
 
+        private void TrimPool(string poolId)
+        {
+            if (Bootstrap.ResourceSystemBootstrap.Instance?.Pools != null &&
+                Bootstrap.ResourceSystemBootstrap.Instance.Pools.TryGetPoolById(poolId, out var pool))
+            {
+                int removed = pool.TrimTo(0);
+                Debug.Log($"[PoolEditor] {poolId} trim edildi. ({removed} obje kaldırıldı)");
+            }
+        }
+
         private void ReleaseAllPools()
         {
             if (Bootstrap.ResourceSystemBootstrap.Instance != null)
                 Bootstrap.ResourceSystemBootstrap.Instance.Pools.ReleaseAll();
+        }
+
+        private void ReleasePool(string poolId)
+        {
+            if (Bootstrap.ResourceSystemBootstrap.Instance?.Pools != null &&
+                Bootstrap.ResourceSystemBootstrap.Instance.Pools.TryGetPoolById(poolId, out var pool))
+            {
+                pool.ReleaseAll();
+                Debug.Log($"[PoolEditor] {poolId} için tüm objeler havuza iade edildi.");
+            }
         }
 
         private void LogSnapshot()
@@ -410,15 +447,18 @@ namespace ResourceSystem.Editor
                 padding = new RectOffset(4, 4, 2, 2),
             };
 
+            if (_rowAltTex == null)
+                _rowAltTex = MakeTex(1, 1, new Color(0.1f, 0.1f, 0.1f, 0.2f));
+
             _rowAltStyle = new GUIStyle(_rowStyle)
             {
-                normal = { background = MakeTex(1, 1, new Color(0.1f, 0.1f, 0.1f, 0.2f)) }
+                normal = { background = _rowAltTex }
             };
         }
 
         private static Texture2D MakeTex(int w, int h, Color col)
         {
-            var tex = new Texture2D(w, h);
+            var tex = new Texture2D(w, h) { hideFlags = HideFlags.DontSave };
             var pixels = new Color[w * h];
             for (int i = 0; i < pixels.Length; i++) pixels[i] = col;
             tex.SetPixels(pixels);

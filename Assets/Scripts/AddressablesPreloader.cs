@@ -74,7 +74,8 @@ namespace ResourceSystem.Addressables
         public async Task<PreloadResult> PreloadManifestAsync(
             AssetManifestSO manifest,
             IProgress<float> progress  = null,
-            CancellationToken ct       = default)
+            CancellationToken ct       = default,
+            string groupTag            = null)
         {
             if (manifest == null)
                 throw new ArgumentNullException(nameof(manifest));
@@ -83,7 +84,7 @@ namespace ResourceSystem.Addressables
             int   succeeded = 0, failed = 0, skipped = 0;
             int   total     = 0;
 
-            var preloadEntries = new List<ManifestEntry>(manifest.GetPreloadEntries());
+            var preloadEntries = new List<ManifestEntry>(manifest.GetPreloadEntries(groupTag));
             total = preloadEntries.Count;
 
             if (total == 0)
@@ -136,24 +137,35 @@ namespace ResourceSystem.Addressables
             {
                 if (!groups.TryGetValue(priority, out var batch)) continue;
 
-                var tasks = new List<Task<(int s, int f, int sk)>>();
+                int chunkSize = manifest.concurrentLoadOverride > 0
+                    ? manifest.concurrentLoadOverride
+                    : batch.Count;
 
-                foreach (var entry in batch)
+                for (int i = 0; i < batch.Count; i += chunkSize)
                 {
-                    var e = entry;
-                    tasks.Add(Task.Run(async () =>
+                    int take = Math.Min(chunkSize, batch.Count - i);
+                    var tasks = new List<Task<(int s, int f, int sk)>>(take);
+
+                    for (int j = 0; j < take; j++)
                     {
-                        var result = await LoadEntryAsync(e, ct);
-                        var d      = System.Threading.Interlocked.Increment(ref done);
-                        progress?.Report((float)d / total);
-                        return result;
-                    }, ct));
+                        var e = batch[i + j];
+                        tasks.Add(LoadBatchEntryAsync(e));
+                    }
+
+                    var results = await Task.WhenAll(tasks);
+                    foreach (var (s, f, sk) in results)
+                    {
+                        succeeded += s; failed += f; skipped += sk;
+                    }
                 }
 
-                var results = await Task.WhenAll(tasks);
-                foreach (var (s, f, sk) in results)
+                async Task<(int s, int f, int sk)> LoadBatchEntryAsync(ManifestEntry e)
                 {
-                    succeeded += s; failed += f; skipped += sk;
+                    ct.ThrowIfCancellationRequested();
+                    var result = await LoadEntryAsync(e, ct);
+                    done++;
+                    progress?.Report((float)done / total);
+                    return result;
                 }
             }
 

@@ -21,6 +21,11 @@ namespace ResourceSystem.Diagnostics
         public static event Action<string>             OnPoolRegistered;
         public static event Action<string>             OnPoolUnregistered;
         public static event Action<Core.PoolStats>     OnStatsSnapshot;
+        public static event Action<string>             OnGlobalSpawned;
+        public static event Action<string>             OnGlobalReleased;
+
+        public static void NotifySpawned(string poolId)  => OnGlobalSpawned?.Invoke(poolId);
+        public static void NotifyReleased(string poolId) => OnGlobalReleased?.Invoke(poolId);
 
         // ── Properties ───────────────────────────────────────────────
         public static int RegisteredPoolCount
@@ -32,23 +37,31 @@ namespace ResourceSystem.Diagnostics
         //  REGISTRATION (GenericObjectPool çağırır)
         // ─────────────────────────────────────────────────────────────
 
-        public static void Register<T>(Core.GenericObjectPool<T> pool)
-            where T : Component, Core.IPoolable
+        public static void Register(Core.IPool pool)
         {
+            if (pool == null) return;
+            Action<string> handler;
             lock (_lock)
             {
                 _statsProviders[pool.PoolId] = pool.GetStats;
-                OnPoolRegistered?.Invoke(pool.PoolId);
+                handler = OnPoolRegistered;
             }
+            handler?.Invoke(pool.PoolId);
         }
+
+        public static void Register<T>(Core.GenericObjectPool<T> pool)
+            where T : Component, Core.IPoolable
+            => Register((Core.IPool)pool);
 
         public static void Unregister(string poolId)
         {
+            Action<string> handler;
             lock (_lock)
             {
                 _statsProviders.Remove(poolId);
-                OnPoolUnregistered?.Invoke(poolId);
+                handler = OnPoolUnregistered;
             }
+            handler?.Invoke(poolId);
         }
 
         // ─────────────────────────────────────────────────────────────
@@ -58,49 +71,67 @@ namespace ResourceSystem.Diagnostics
         /// <summary>Belirli bir pool'un istatistiklerini anlık olarak döndürür.</summary>
         public static Core.PoolStats? GetStats(string poolId)
         {
+            Func<Core.PoolStats> fn;
             lock (_lock)
             {
-                return _statsProviders.TryGetValue(poolId, out var fn) ? fn() : null;
+                if (!_statsProviders.TryGetValue(poolId, out fn))
+                    return null;
             }
+            return fn();
         }
 
         /// <summary>Tüm kayıtlı pool'ların istatistiklerini döndürür.</summary>
         public static List<Core.PoolStats> GetAllStats()
         {
+            List<Func<Core.PoolStats>> providers;
             lock (_lock)
             {
-                var list = new List<Core.PoolStats>(_statsProviders.Count);
-                foreach (var fn in _statsProviders.Values)
-                    list.Add(fn());
-                return list;
+                providers = new List<Func<Core.PoolStats>>(_statsProviders.Values);
             }
+
+            var list = new List<Core.PoolStats>(providers.Count);
+            foreach (var fn in providers)
+                list.Add(fn());
+            return list;
         }
 
         /// <summary>Tüm pool'lar toplamındaki aktif obje sayısını döndürür.</summary>
         public static int GetTotalInUse()
         {
+            List<Func<Core.PoolStats>> providers;
             lock (_lock)
-                return _statsProviders.Values.Sum(fn => fn().InUse);
+            {
+                providers = new List<Func<Core.PoolStats>>(_statsProviders.Values);
+            }
+            return providers.Sum(fn => fn().InUse);
         }
 
         /// <summary>Kullanım oranı eşiğini aşan pool'ları döndürür (fill ratio > threshold).</summary>
         public static List<Core.PoolStats> GetOverutilized(float threshold = 0.9f)
         {
+            List<Func<Core.PoolStats>> providers;
             lock (_lock)
-                return _statsProviders.Values
-                    .Select(fn => fn())
-                    .Where(s => s.FillRatio >= threshold)
-                    .ToList();
+            {
+                providers = new List<Func<Core.PoolStats>>(_statsProviders.Values);
+            }
+            return providers
+                .Select(fn => fn())
+                .Where(s => s.FillRatio >= threshold)
+                .ToList();
         }
 
         /// <summary>Hiç kullanılmamış (InUse = 0, TotalSpawned = 0) pool'ları döndürür.</summary>
         public static List<Core.PoolStats> GetUnusedPools()
         {
+            List<Func<Core.PoolStats>> providers;
             lock (_lock)
-                return _statsProviders.Values
-                    .Select(fn => fn())
-                    .Where(s => s.TotalSpawned == 0)
-                    .ToList();
+            {
+                providers = new List<Func<Core.PoolStats>>(_statsProviders.Values);
+            }
+            return providers
+                .Select(fn => fn())
+                .Where(s => s.TotalSpawned == 0)
+                .ToList();
         }
 
         // ─────────────────────────────────────────────────────────────

@@ -22,9 +22,9 @@ namespace ResourceSystem.Core
     public sealed class PoolRegistry : IDisposable
     {
         // ── State ────────────────────────────────────────────────────
-        private readonly Dictionary<Type, object>  _pools      = new();
-        private readonly Dictionary<string, object> _poolsById  = new();
-        private readonly Transform                  _defaultParent;
+        private readonly Dictionary<Type, IPool>   _pools     = new();
+        private readonly Dictionary<string, IPool> _poolsById = new();
+        private readonly Transform                 _defaultParent;
         private bool _isDisposed;
 
         // ── Events ───────────────────────────────────────────────────
@@ -66,7 +66,7 @@ namespace ResourceSystem.Core
                 config,
                 poolId ?? $"Pool<{key.Name}>");
 
-            _pools[key]       = pool;
+            _pools[key]             = pool;
             _poolsById[pool.PoolId] = pool;
 
             OnPoolRegistered?.Invoke(pool.PoolId);
@@ -90,9 +90,8 @@ namespace ResourceSystem.Core
         public bool Unregister<T>() where T : Component, IPoolable
         {
             var key = typeof(T);
-            if (!_pools.TryGetValue(key, out var obj)) return false;
+            if (!_pools.TryGetValue(key, out var pool)) return false;
 
-            var pool = (GenericObjectPool<T>)obj;
             _poolsById.Remove(pool.PoolId);
             _pools.Remove(key);
             pool.Dispose();
@@ -110,16 +109,19 @@ namespace ResourceSystem.Core
         {
             ThrowIfDisposed();
 
-            if (_pools.TryGetValue(typeof(T), out var obj))
-                return (GenericObjectPool<T>)obj;
+            if (_pools.TryGetValue(typeof(T), out var pool))
+                return (GenericObjectPool<T>)pool;
 
             throw new KeyNotFoundException(
                 $"[PoolRegistry] Pool<{typeof(T).Name}> kayıtlı değil. Önce Register() çağırın.");
         }
 
-        /// <summary>ID ile pool'a eriş (tip bilgisi olmadan).</summary>
-        public bool TryGetPoolById(string id, out object pool)
+        /// <summary>ID ile pool'a eriş (tip-agnostik IPool olarak).</summary>
+        public bool TryGetPoolById(string id, out IPool pool)
             => _poolsById.TryGetValue(id, out pool);
+
+        /// <summary>Kayıtlı tüm havuzları döndürür.</summary>
+        public IReadOnlyCollection<IPool> GetAllPools() => _poolsById.Values;
 
         /// <summary>Tip kayıtlı mı?</summary>
         public bool IsRegistered<T>() where T : Component, IPoolable
@@ -142,12 +144,11 @@ namespace ResourceSystem.Core
             => GetPool<T>().Release(instance);
 
         // ─────────────────────────────────────────────────────────────
-        //  LIFECYCLE
+        //  LIFECYCLE (Reflection Yok)
         // ─────────────────────────────────────────────────────────────
 
         /// <summary>
         /// Kayıtlı tüm pool'ları async olarak preload eder.
-        /// Önce Critical olmayan, sonra kritik olabilecek sırayla yüklenir.
         /// </summary>
         public async Task PreloadAllAsync(
             IProgress<float> progress  = null,
@@ -156,31 +157,27 @@ namespace ResourceSystem.Core
             ThrowIfDisposed();
 
             int total = _pools.Count;
-            int done  = 0;
+            if (total == 0)
+            {
+                progress?.Report(1f);
+                return;
+            }
+
+            int done = 0;
 
             foreach (var kvp in _pools)
             {
                 ct.ThrowIfCancellationRequested();
 
-                // Reflection ile generic PreloadAsync çağır
-                var poolType    = kvp.Value.GetType();
-                var preloadInfo = poolType.GetMethod("PreloadAsync");
-
-                if (preloadInfo != null)
+                var pool = kvp.Value;
+                var subProgress = new Progress<float>(p =>
                 {
-                    var subProgress = new Progress<float>(p =>
-                    {
-                        float overall = (done + p) / total;
-                        OnPreloadProgress?.Invoke(overall);
-                        progress?.Report(overall);
-                    });
+                    float overall = (done + p) / total;
+                    OnPreloadProgress?.Invoke(overall);
+                    progress?.Report(overall);
+                });
 
-                    var task = (Task)preloadInfo.Invoke(kvp.Value,
-                        new object[] { subProgress, ct });
-
-                    await task;
-                }
-
+                await pool.PreloadAsync(subProgress, ct);
                 done++;
             }
 
@@ -191,30 +188,21 @@ namespace ResourceSystem.Core
         public void ReleaseAll()
         {
             foreach (var pool in _pools.Values)
-            {
-                var releaseAll = pool.GetType().GetMethod("ReleaseAll");
-                releaseAll?.Invoke(pool, null);
-            }
+                pool.ReleaseAll();
         }
 
         /// <summary>Tüm pool'ları hedef boyuta trim et.</summary>
         public void TrimAll(int targetSize = 0)
         {
             foreach (var pool in _pools.Values)
-            {
-                var trimTo = pool.GetType().GetMethod("TrimTo");
-                trimTo?.Invoke(pool, new object[] { targetSize });
-            }
+                pool.TrimTo(targetSize);
         }
 
         /// <summary>Tüm pool'larda idle timeout trim çalıştır.</summary>
         public void TrimIdleAll()
         {
             foreach (var pool in _pools.Values)
-            {
-                var trimIdle = pool.GetType().GetMethod("TrimIdle");
-                trimIdle?.Invoke(pool, null);
-            }
+                pool.TrimIdle();
         }
 
         // ─────────────────────────────────────────────────────────────

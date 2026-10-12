@@ -307,7 +307,7 @@ namespace ResourceSystem.Addressables
                 {
                     entry.Asset          = handle.Result;
                     entry.EstimatedBytes = EstimateSize(handle.Result);
-                    entry.LastAccessTick = Environment.TickCount;
+                    entry.LastAccessTick = MonotonicTime.NowMs;
                     progress?.Report(1f);
                     return true;
                 }

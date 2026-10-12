@@ -66,7 +66,7 @@ namespace ResourceSystem.Addressables
         public void MarkLoaded(AssetEntry entry)
         {
             entry.State          = AssetState.Loaded;
-            entry.LastAccessTick = Environment.TickCount;
+            entry.LastAccessTick = MonotonicTime.NowMs;
         }
 
         // ─────────────────────────────────────────────────────────────
@@ -79,7 +79,7 @@ namespace ResourceSystem.Addressables
             if (_entries.TryGetValue(key, out var entry))
             {
                 entry.AddRef();
-                entry.LastAccessTick = Environment.TickCount;
+                entry.LastAccessTick = MonotonicTime.NowMs;
             }
         }
 

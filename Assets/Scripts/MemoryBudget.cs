@@ -18,8 +18,11 @@ namespace ResourceSystem.Memory
         /// <summary>High-end mobile / console / PC.</summary>
         High   = 2,
 
-        /// <summary>Manuel override — tier detection görmezden gelinir.</summary>
+        /// <summary>Manuel override — customBudgetMB kullanılır.</summary>
         Custom = 3,
+
+        /// <summary>Otomatik — Cihaz RAM'ine göre belirlenir.</summary>
+        Auto   = 4,
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -58,11 +61,11 @@ namespace ResourceSystem.Memory
         menuName = "ResourceSystem/Memory Budget",
         fileName = "MemoryBudget",
         order    = 11)]
-    public sealed class MemoryBudgetSO : ScriptableObject
+    public sealed class MemoryBudget : ScriptableObject
     {
         [Header("Tier Detection")]
         [Tooltip("Manuel tier seçimi. Auto ise cihaz RAM'ine göre belirlenir.")]
-        public MemoryTier overrideTier = MemoryTier.Custom;
+        public MemoryTier overrideTier = MemoryTier.Auto;
 
         [Header("Budgets per Tier (MB)")]
         [Tooltip("Low tier toplam asset bütçesi.")]
@@ -96,7 +99,9 @@ namespace ResourceSystem.Memory
         /// <summary>Aktif bütçeyi byte cinsinden döndürür.</summary>
         public long GetBudgetBytes()
         {
-            long mb = overrideTier switch
+            var activeTier = overrideTier == MemoryTier.Auto ? DetectAndApplyTier() : overrideTier;
+
+            long mb = activeTier switch
             {
                 MemoryTier.Low    => lowTierBudgetMB,
                 MemoryTier.Medium => mediumTierBudgetMB,
@@ -114,7 +119,7 @@ namespace ResourceSystem.Memory
         /// </summary>
         public MemoryTier DetectAndApplyTier()
         {
-            if (overrideTier != MemoryTier.Custom)
+            if (overrideTier != MemoryTier.Auto)
                 return overrideTier;
 
             int ramMB = SystemInfo.systemMemorySize;
@@ -126,6 +131,7 @@ namespace ResourceSystem.Memory
                 _       => MemoryTier.High,
             };
 
+            overrideTier = detected;
             Debug.Log($"[MemoryBudget] Sistem RAM: {ramMB} MB → Tier: {detected}");
             return detected;
         }

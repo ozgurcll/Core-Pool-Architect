@@ -25,7 +25,8 @@ namespace ResourceSystem.Memory
         public void CalculateScore()
         {
             float priorityWeight = (int)Priority * 30f;
-            float ageWeight      = Mathf.Clamp((Environment.TickCount - LastAccessTick) / 1000f, 0f, 100f);
+            long  elapsedMs      = Math.Max(0L, MonotonicTime.NowMs - LastAccessTick);
+            float ageWeight      = Mathf.Clamp(elapsedMs / 1000f, 0f, 100f);
             float sizeWeight     = Mathf.Clamp(EstimatedBytes / (1024f * 1024f), 0f, 50f); // MB
 
             Score = priorityWeight + ageWeight + sizeWeight;

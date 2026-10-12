@@ -80,11 +80,23 @@ namespace ResourceSystem.Addressables
                 if (e.priority <= min) yield return e;
         }
 
-        /// <summary>Sahne yüklenirken preload edilmesi gereken entry'ler.</summary>
-        public IEnumerable<ManifestEntry> GetPreloadEntries()
+        /// <summary>Belirtilen grup etiketine ait entry'leri döndürür.</summary>
+        public IEnumerable<ManifestEntry> GetByGroupTag(string tag)
         {
             foreach (var e in entries)
-                if (e.preloadOnSceneLoad) yield return e;
+                if (string.Equals(e.groupTag, tag, StringComparison.OrdinalIgnoreCase)) yield return e;
+        }
+
+        /// <summary>Sahne yüklenirken preload edilmesi gereken entry'ler (opsiyonel grup filtresi ile).</summary>
+        public IEnumerable<ManifestEntry> GetPreloadEntries(string groupTag = null)
+        {
+            foreach (var e in entries)
+            {
+                if (!e.preloadOnSceneLoad) continue;
+                if (!string.IsNullOrEmpty(groupTag) && !string.Equals(e.groupTag, groupTag, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                yield return e;
+            }
         }
 
         /// <summary>Blocking (kritik) entry'lerin listesi.</summary>

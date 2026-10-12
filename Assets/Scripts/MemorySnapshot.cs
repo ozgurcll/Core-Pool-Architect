@@ -169,7 +169,15 @@ namespace ResourceSystem.Diagnostics
         public float TimeDeltaSeconds =>
             After.Timestamp - Before.Timestamp;
 
-        public bool HasMemoryLeak => ManagedHeapDeltaBytes > 10 * 1024 * 1024; // > 10MB artış şüpheli
+        /// <summary>Varsayılan sızıntı tespit eşiği (10 MB).</summary>
+        public const long DefaultLeakThresholdBytes = 10 * 1024 * 1024;
+
+        /// <summary>Varsayılan eşik ile şüpheli bellek sızıntısı kontrolü.</summary>
+        public bool HasMemoryLeak => IsLeak(DefaultLeakThresholdBytes);
+
+        /// <summary>Belirtilen eşik değeri ile bellek sızıntısı şüphesini test eder.</summary>
+        public bool IsLeak(long thresholdBytes = DefaultLeakThresholdBytes)
+            => ManagedHeapDeltaBytes > thresholdBytes;
 
         public MemorySnapshotDiff(MemorySnapshot before, MemorySnapshot after)
         {

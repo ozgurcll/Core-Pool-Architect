@@ -118,10 +118,16 @@ namespace ResourceSystem.Core
 
         public void Dispose()
         {
-            if (_releaser == null) return;
-            for (int i = 0; i < Count; i++)
-                if (Values[i] != null)
-                    _releaser.Release(Values[i]);
+            if (_releaser == null || Values == null) return;
+            for (int i = 0; i < Values.Length; i++)
+            {
+                var val = Values[i];
+                if (val != null)
+                {
+                    Values[i] = null;
+                    _releaser.Release(val);
+                }
+            }
         }
     }
 }

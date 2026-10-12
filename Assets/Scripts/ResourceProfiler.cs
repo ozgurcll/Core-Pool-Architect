@@ -61,7 +61,7 @@ namespace ResourceSystem.Diagnostics
     /// Kullanım:
     /// Bir MonoBehaviour'dan Update() içinde Tick() çağrın.
     /// </summary>
-    public sealed class ResourceProfiler
+    public sealed class ResourceProfiler : IDisposable
     {
         // ── Config ───────────────────────────────────────────────────
         public int HistorySize    { get; set; } = 300;   // ~5 saniye @60fps
@@ -75,6 +75,7 @@ namespace ResourceSystem.Diagnostics
         private int _spawnsThisFrame;
         private int _releasesThisFrame;
         private int _lastFrameNumber = -1;
+        private readonly bool _autoHookPoolDiagnostics;
 
         // ── Events ───────────────────────────────────────────────────
         public event Action<FrameProfileRecord> OnFrameRecorded;
@@ -83,6 +84,28 @@ namespace ResourceSystem.Diagnostics
         public IReadOnlyCollection<FrameProfileRecord> Frames     => _frames;
         public FrameProfileRecord                      LastFrame  { get; private set; }
         public int                                     FrameCount => _frames.Count;
+
+        public ResourceProfiler(bool autoHookPoolDiagnostics = true)
+        {
+            _autoHookPoolDiagnostics = autoHookPoolDiagnostics;
+            if (_autoHookPoolDiagnostics)
+            {
+                PoolDiagnostics.OnGlobalSpawned  += OnGlobalSpawned;
+                PoolDiagnostics.OnGlobalReleased += OnGlobalReleased;
+            }
+        }
+
+        private void OnGlobalSpawned(string _)  => NotifySpawn();
+        private void OnGlobalReleased(string _) => NotifyRelease();
+
+        public void Dispose()
+        {
+            if (_autoHookPoolDiagnostics)
+            {
+                PoolDiagnostics.OnGlobalSpawned  -= OnGlobalSpawned;
+                PoolDiagnostics.OnGlobalReleased -= OnGlobalReleased;
+            }
+        }
 
         // ─────────────────────────────────────────────────────────────
         //  ACCUMULATOR  (GenericObjectPool event'lerinden beslenir)

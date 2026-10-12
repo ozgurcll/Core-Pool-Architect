@@ -69,7 +69,7 @@ namespace ResourceSystem.Memory
     public sealed class MemoryMonitor : IDisposable
     {
         // ── Dependencies ─────────────────────────────────────────────
-        private readonly MemoryBudgetSO           _budget;
+        private readonly MemoryBudget           _budget;
         private readonly Func<long>               _assetBytesProvider; // ResourceManager'dan beslenir
 
         // ── State ────────────────────────────────────────────────────
@@ -77,7 +77,7 @@ namespace ResourceSystem.Memory
         private readonly Queue<MemorySample>     _history;
         private readonly int                     _maxHistorySize;
         private MemoryPressureLevel              _currentLevel = MemoryPressureLevel.Normal;
-        private float                            _lastPressureTime;
+        private float                            _lastPressureTime = float.NegativeInfinity;
         private bool                             _isRunning;
         private bool                             _isDisposed;
 
@@ -100,7 +100,7 @@ namespace ResourceSystem.Memory
 
         // ── Constructor ──────────────────────────────────────────────
         public MemoryMonitor(
-            MemoryBudgetSO budget,
+            MemoryBudget budget,
             Func<long> assetBytesProvider = null,
             int historySize               = 60)
         {
@@ -218,7 +218,7 @@ namespace ResourceSystem.Memory
             _isRunning = false;
         }
 
-        private void EvaluatePressure(MemorySample sample)
+        internal void EvaluatePressure(MemorySample sample)
         {
             var thresholds = _budget.thresholds;
             float ratio    = sample.BudgetRatio;
@@ -239,7 +239,15 @@ namespace ResourceSystem.Memory
             if (increasing)
             {
                 float now = Time.realtimeSinceStartup;
-                if (now - _lastPressureTime < _budget.pressureCooldownSeconds) return;
+                bool isEmergencyOrCriticalEscalation = newLevel == MemoryPressureLevel.Emergency ||
+                                                      (newLevel == MemoryPressureLevel.Critical && _currentLevel < MemoryPressureLevel.Critical);
+
+                // Acil durumlar (Emergency / Critical sıçraması) cooldown tarafından engellenmez
+                if (!isEmergencyOrCriticalEscalation)
+                {
+                    if (now - _lastPressureTime < _budget.pressureCooldownSeconds) return;
+                }
+
                 _lastPressureTime = now;
             }
 

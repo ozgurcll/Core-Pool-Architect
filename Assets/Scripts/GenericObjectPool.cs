@@ -60,9 +60,10 @@ namespace ResourceSystem.Core
     /// - Auto-expand ve idle timeout trim
     /// - Unity Profiler marker desteği
     /// - PoolDiagnostics entegrasyonu
-    /// - Thread-safe Get/Release için SemaphoreSlim
+    /// - PreloadAsync eşzamanlılık koruması için SemaphoreSlim
+    /// - Unity main-thread için optimize edilmiş senkron Get/Release
     /// </summary>
-    public sealed class GenericObjectPool<T> : IPoolReleaser<T>, IDisposable
+    public sealed class GenericObjectPool<T> : IPool, IPoolReleaser<T>
         where T : Component, IPoolable
     {
         // ── Core state ───────────────────────────────────────────────
@@ -85,6 +86,7 @@ namespace ResourceSystem.Core
         private int  _totalExpansions;
         private int  _totalInvalidCulled;
         private bool _preloadComplete;
+        private bool _isPreloading;
         private bool _isDisposed;
 
         // ── Profiler markers ─────────────────────────────────────────
@@ -100,6 +102,7 @@ namespace ResourceSystem.Core
 
         // ── Properties ───────────────────────────────────────────────
         public string PoolId          => _poolId;
+        public Type   ElementType     => typeof(T);
         public int    AvailableCount  => _available.Count;
         public int    InUseCount      => _inUse.Count;
         public int    TotalCount      => _available.Count + _inUse.Count;
@@ -150,39 +153,47 @@ namespace ResourceSystem.Core
             CancellationToken ct       = default)
         {
             ThrowIfDisposed();
-            if (_preloadComplete) { progress?.Report(1f); return; }
+            if (_preloadComplete || _isPreloading) { progress?.Report(1f); return; }
 
-            int target    = _config.initialSize;
-            int batch     = Mathf.Max(1, _config.preloadBatchPerFrame);
-            int created   = 0;
-
-            while (created < target)
+            _isPreloading = true;
+            try
             {
-                ct.ThrowIfCancellationRequested();
+                int target    = Mathf.Max(0, _config.initialSize - TotalCount);
+                int batch     = Mathf.Max(1, _config.preloadBatchPerFrame);
+                int created   = 0;
 
-                await _semaphore.WaitAsync(ct);
-                try
+                while (created < target)
                 {
-                    int thisBatch = Mathf.Min(batch, target - created);
-                    for (int i = 0; i < thisBatch; i++)
+                    ct.ThrowIfCancellationRequested();
+
+                    await _semaphore.WaitAsync(ct);
+                    try
                     {
-                        if (ExceedsMax()) break;
-                        _available.Enqueue(CreateInstance());
-                        created++;
+                        int thisBatch = Mathf.Min(batch, target - created);
+                        for (int i = 0; i < thisBatch; i++)
+                        {
+                            if (ExceedsMax()) break;
+                            _available.Enqueue(CreateInstance());
+                            created++;
+                        }
                     }
+                    finally { _semaphore.Release(); }
+
+                    progress?.Report(target > 0 ? (float)created / target : 1f);
+                    await Task.Yield();
                 }
-                finally { _semaphore.Release(); }
 
-                progress?.Report((float)created / target);
-                await Task.Yield();
+                _preloadComplete = true;
+                progress?.Report(1f);
+                OnPreloadComplete?.Invoke();
+
+                if (_config.verboseLogging)
+                    Debug.Log($"[{_poolId}] Preload tamamlandı: {_available.Count} obje hazır.");
             }
-
-            _preloadComplete = true;
-            progress?.Report(1f);
-            OnPreloadComplete?.Invoke();
-
-            if (_config.verboseLogging)
-                Debug.Log($"[{_poolId}] Preload tamamlandı: {_available.Count} obje hazır.");
+            finally
+            {
+                _isPreloading = false;
+            }
         }
 
         /// <summary>
@@ -196,6 +207,9 @@ namespace ResourceSystem.Core
 
             for (int i = 0; i < needed && !ExceedsMax(); i++)
                 _available.Enqueue(CreateInstance());
+
+            if (minimumSize >= _config.initialSize)
+                _preloadComplete = true;
         }
 
         /// <summary>WarmUp'ın async versiyonu — frame'e nefes aldırarak doldurur.</summary>
@@ -237,10 +251,16 @@ namespace ResourceSystem.Core
                 if (_config.createIfEmpty && CanExpand())
                 {
                     if (_config.autoExpand)
+                    {
                         ExpandPool();
-                    instance = CreateInstance();
+                        instance = DequeueValid();
+                    }
+
+                    if (instance == null && !ExceedsMax())
+                        instance = CreateInstance();
                 }
-                else
+
+                if (instance == null)
                 {
                     if (_config.verboseLogging)
                         Debug.LogWarning($"[{_poolId}] Havuz tükendi, null döndürülüyor.");
@@ -354,13 +374,14 @@ namespace ResourceSystem.Core
             else
             {
                 // Kapasite aşıldıysa veya obje bozuksa yok et
-                UnityEngine.Object.Destroy(instance.gameObject);
+                SafeDestroy(instance.gameObject);
             }
 
             _releaseSampler?.End();
 
             _totalReleased++;
             OnReleased?.Invoke(instance);
+            PoolDiagnostics.NotifyReleased(_poolId);
             OnCapacityChanged?.Invoke(_available.Count, _inUse.Count);
             BroadcastStats();
         }
@@ -391,7 +412,7 @@ namespace ResourceSystem.Core
                 if (obj != null)
                 {
                     _idleTimestamps.Remove(obj);
-                    UnityEngine.Object.Destroy(obj.gameObject);
+                    SafeDestroy(obj.gameObject);
                     removed++;
                 }
             }
@@ -402,6 +423,9 @@ namespace ResourceSystem.Core
             BroadcastStats();
             return removed;
         }
+
+        /// <summary>Havuzdaki tüm boş objeleri temizler.</summary>
+        public void Clear() => TrimTo(0);
 
         /// <summary>
         /// idleTimeoutSeconds'ı aşan bekleyen objeleri temizle.
@@ -431,7 +455,7 @@ namespace ResourceSystem.Core
                     if (item != obj) _available.Enqueue(item);
                     else
                     {
-                        UnityEngine.Object.Destroy(obj.gameObject);
+                        SafeDestroy(obj.gameObject);
                         removed++;
                     }
                 }
@@ -467,7 +491,7 @@ namespace ResourceSystem.Core
 
                 // Bozuk obje — yok et
                 if (candidate != null)
-                    UnityEngine.Object.Destroy(candidate.gameObject);
+                    SafeDestroy(candidate.gameObject);
 
                 _totalInvalidCulled++;
             }
@@ -482,6 +506,7 @@ namespace ResourceSystem.Core
 
             _totalSpawned++;
             OnSpawned?.Invoke(instance);
+            PoolDiagnostics.NotifySpawned(_poolId);
             OnCapacityChanged?.Invoke(_available.Count, _inUse.Count);
             BroadcastStats();
         }
@@ -545,7 +570,7 @@ namespace ResourceSystem.Core
             {
                 var obj = _available.Dequeue();
                 if (obj != null)
-                    UnityEngine.Object.Destroy(obj.gameObject);
+                    SafeDestroy(obj.gameObject);
             }
 
             _idleTimestamps.Clear();
@@ -555,6 +580,15 @@ namespace ResourceSystem.Core
 
             if (_config.verboseLogging)
                 Debug.Log($"[{_poolId}] Disposed.");
+        }
+
+        private static void SafeDestroy(GameObject go)
+        {
+            if (go == null) return;
+            if (Application.isPlaying)
+                UnityEngine.Object.Destroy(go);
+            else
+                UnityEngine.Object.DestroyImmediate(go);
         }
     }
 }

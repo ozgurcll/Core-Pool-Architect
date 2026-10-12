@@ -4,6 +4,18 @@ using UnityEngine.ResourceManagement.AsyncOperations;
 
 namespace ResourceSystem.Addressables
 {
+    /// <summary>
+    /// 64-bit monotonic milisaniye zaman sağlayıcısı.
+    /// Environment.TickCount 32-bit olduğundan 24.9 günde taşma yapar ve negatif olur.
+    /// Stopwatch.GetTimestamp() tabanlı bu sağlayıcı taşma yapmaz ve sistem saati değişimlerinden etkilenmez.
+    /// </summary>
+    public static class MonotonicTime
+    {
+        private static readonly double _tickFrequencyMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+        public static long NowMs => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * _tickFrequencyMs);
+    }
+
     // ─────────────────────────────────────────────────────────────────
     //  LOAD PRIORITY
     // ─────────────────────────────────────────────────────────────────
